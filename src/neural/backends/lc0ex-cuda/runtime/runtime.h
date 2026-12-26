@@ -18,11 +18,11 @@
   Additional permission under GNU GPL version 3 section 7
 
   If you modify this Program, or any covered work, by linking or
-  combining it with NVIDIA Corporation's libraries from the NVIDIA CUDA
-  Toolkit and the NVIDIA CUDA Deep Neural Network library (or a
-  modified version of those libraries), containing parts covered by the
-  terms of the respective license agreement, the licensors of this
-  Program grant you additional permission to convey the resulting work.
+  combining it with the Advanced Micro Devices (AMD) HIP Runtime Library
+  or the NVIDIA CUDA Runtime Library, or a modified version of those
+  libraries, containing parts covered by the terms of the respective
+  license agreement, the licensors of this Program grant you additional
+  permission to convey the resulting work.
 */
 
 #pragma once
@@ -40,6 +40,16 @@
 
 namespace lczero {
 namespace lc0ex {
+
+// How an Execution issues its kernel launch loop.
+//   kOff    - a plain launch loop, one launch per node.
+//   kDag    - upstream's behaviour: a graph whose edges are the node
+//             dependencies, so independent kernels may run concurrently.
+//   kLinear - stream capture of the plain launch loop into a linear graph:
+//             the launch-overhead saving without the cross-kernel concurrency.
+// R22 measured kDag at +25 % with one execution slot in flight and -9 % with
+// two, so the choice has to be made by the caller, not baked in.
+enum class GraphMode { kOff, kDag, kLinear };
 
 // Handles and descriptor references returned by an Executable remain valid
 // until that Executable is destroyed. An Execution and its buffers must not
@@ -83,6 +93,18 @@ class Buffer {
   virtual void CopyToHost(
       std::span<std::byte> destination,
       std::optional<std::size_t> size_bytes = std::nullopt) const = 0;
+
+  // Asynchronous variants. The copy is issued on the execution's stream and is
+  // only complete once Execution::Synchronize() returns; until then the caller
+  // must not touch `source`, and `destination` holds no valid data. Pageable
+  // host memory is accepted: the implementation stages through pinned memory it
+  // owns, which is what allows the copy to overlap another slot's kernels.
+  virtual void CopyFromHostAsync(
+      std::span<const std::byte> source,
+      std::optional<std::size_t> size_bytes = std::nullopt) = 0;
+  virtual void CopyToHostAsync(
+      std::span<std::byte> destination,
+      std::optional<std::size_t> size_bytes = std::nullopt) = 0;
 };
 
 class Parameter {
@@ -146,6 +168,12 @@ class Executable {
   // Persistent storage is shared by all Executions; callers must not modify it
   // while an Execution that may access it is in flight.
   virtual Buffer& GetBuffer(const BufferInfo& info) = 0;
+
+  // Creates an execution that reuses `sibling`'s device execution slot and
+  // stream. Only one of the executions sharing a slot may be in flight at a
+  // time; the caller guarantees that. Passing nullptr allocates a fresh slot.
+  virtual std::unique_ptr<Execution> CreateExecution(const Program& program,
+                                                     Execution* sibling) = 0;
 
   virtual std::unique_ptr<Execution> CreateExecution(
       const Program& program) = 0;

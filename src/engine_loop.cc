@@ -27,11 +27,14 @@
 
 #include "engine_loop.h"
 
+#include <absl/cleanup/cleanup.h>
+
 #include <iostream>
 
 #include "engine.h"
 #include "neural/shared_params.h"
 #include "utils/configfile.h"
+#include "utils/numa.h"
 
 namespace lczero {
 namespace {
@@ -56,6 +59,7 @@ void RunEngine(SearchFactory* factory) {
   if (factory) factory->PopulateParams(&options_parser);  // Search params.
   uci_responder.PopulateParams(&options_parser);          // UCI params.
   SharedBackendParams::Populate(&options_parser);
+  Numa::Init(&options_parser);
 
   // Parse flags, show help, initialize logging, read config etc.
   if (!ConfigFile::Init() || !options_parser.ProcessAllFlags()) return;
@@ -65,6 +69,10 @@ void RunEngine(SearchFactory* factory) {
   // Create engine.
   Engine engine(*factory, options);
   UciLoop loop(&uci_responder, &options_parser, &engine);
+  absl::Cleanup cleanup = [&engine]() {
+    engine.Stop();
+    engine.Wait();
+  };
 
   // Run the stdin loop.
   std::cout.setf(std::ios::unitbuf);

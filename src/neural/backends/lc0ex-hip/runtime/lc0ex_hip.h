@@ -1,6 +1,6 @@
 /*
   This file is part of Leela Chess Zero.
-  Copyright (C) 2025 The LCZero Authors
+  Copyright (C) 2026 The LCZero Authors
 
   Leela Chess is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -18,25 +18,21 @@
   Additional permission under GNU GPL version 3 section 7
 
   If you modify this Program, or any covered work, by linking or
-  combining it with NVIDIA Corporation's libraries from the NVIDIA CUDA
-  Toolkit and the NVIDIA CUDA Deep Neural Network library (or a
-  modified version of those libraries), containing parts covered by the
+  combining it with the Advanced Micro Devices (AMD) HIP Runtime Library
+  or a modified version of that library, containing parts covered by the
   terms of the respective license agreement, the licensors of this
   Program grant you additional permission to convey the resulting work.
 */
 
 #pragma once
 
-#include "cuda_common.h"
+#include "neural/backends/lc0ex-cuda/runtime/runtime.h"
 
 namespace lczero {
-namespace cudnn_backend {
+namespace lc0ex {
 
-// Expand input planes from bitmask to floating point tensors. It is used as a
-// preprocessing step of ONNX models.
-template <typename DataType>
-void expandPlanesOnnx(DataType* output, const void* input, unsigned n,
-                      cudaStream_t stream);
+std::unique_ptr<Runtime> CreateLc0exHipRuntime(
+    int device_ordinal = 0, GraphMode graph_mode = GraphMode::kDag);
 
-}  // namespace cudnn_backend
+}  // namespace lc0ex
 }  // namespace lczero

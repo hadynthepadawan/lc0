@@ -107,6 +107,27 @@ void MarkEncoder(pblczero::Weights::EncoderLayer* encoder) {
   encoder->mutable_ln2_betas();
 }
 
+// BT6 (NETWORK_ATTENTIONBODY_BT6): mark the BT6-specific layers of one encoder
+// block so the fingerprint distinguishes BT6 architectures from structure-7
+// ones. Presence-marking only, consistent with the Mark* helpers above.
+void MarkBt6Encoder(pblczero::Weights::EncoderLayer* encoder) {
+  auto* mha = encoder->mutable_mha();
+  mha->mutable_output_gate_w();
+  mha->mutable_output_gate_b();
+  mha->mutable_attack_w();
+  mha->mutable_attack_gate_q();
+  mha->mutable_attack_gate_k();
+  mha->mutable_pair_att_w();
+  mha->mutable_edge_e_w();
+  mha->mutable_edge_m_w();
+  mha->mutable_edge_g_w();
+  mha->mutable_edge_g_b();
+  mha->mutable_edge_t_edge();
+  mha->mutable_edge_t_node();
+  encoder->mutable_ffn()->mutable_dense_gate_w();
+  encoder->mutable_tap_norm();
+}
+
 void MarkPolicyHead(pblczero::Weights* weights) {
   auto* policy = weights->mutable_policy_heads()->mutable_vanilla();
   policy->mutable_ip_pol_w();
@@ -169,8 +190,28 @@ pblczero::Net BuildNetworkFingerprint(const pblczero::Net& network) {
   MarkPolicyHead(target_weights);
   MarkValueHead(target_weights);
 
+  // BT6 (NETWORK_ATTENTIONBODY_BT6): additionally capture the architecture
+  // constants (NetworkFormat.bt6) and the top-level pair/edge/int8 streams so
+  // the fingerprint distinguishes BT6 nets. Gated on the structure so other
+  // structures produce exactly the fingerprint they did before.
+  const bool is_bt6 =
+      source_format.network() == NetworkFormat::NETWORK_ATTENTIONBODY_BT6;
+  if (is_bt6) {
+    if (source_format.has_bt6()) {
+      *target_format->mutable_bt6() = source_format.bt6();
+    }
+    target_weights->mutable_encoder_final_norm();
+    target_weights->mutable_pair_stream();
+    target_weights->mutable_edge_stream();
+    target_weights->mutable_int8_calibration();
+  }
+
   for (std::size_t i = 0; i < source_weights.encoder().size(); ++i) {
-    MarkEncoder(target_weights->add_encoder());
+    auto* encoder = target_weights->add_encoder();
+    MarkEncoder(encoder);
+    if (is_bt6) {
+      MarkBt6Encoder(encoder);
+    }
   }
 
   return fingerprint;

@@ -107,8 +107,8 @@ PjrtType XlaTypeToPjrtType(pblczero::XlaShapeProto::Type type) {
 }
 }  // namespace
 
-XlaRunner::XlaRunner(const char* library_path, int device)
-    : pjrt_client_(Pjrt(library_path).CreateClient()), device_(device) {
+XlaRunner::XlaRunner(const char* library_path, int device, const ArgT& options)
+    : pjrt_client_(Pjrt(library_path).CreateClient(options)), device_(device) {
   CERR << "Devices:";
   devices_ = pjrt_client_->GetDevices();
   for (const auto& device : devices_) {
@@ -170,6 +170,7 @@ void XlaRunner::SetFrozenInputs(
 }
 
 size_t XlaRunner::GetMaxBatchSize() const { return executables_.back().first; }
+size_t XlaRunner::GetPreferredBatchStep() const { return executables_.front().first; }
 
 std::vector<std::unique_ptr<XlaMutableTensor>> XlaRunner::ExecuteBlocking(
     const std::vector<XlaMutableTensor*>& inputs) {

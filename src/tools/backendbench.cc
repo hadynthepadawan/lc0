@@ -26,12 +26,18 @@
 */
 
 #include "tools/backendbench.h"
+#include <absl/cleanup/cleanup.h>
+
+#include <atomic>
 
 #include "chess/board.h"
 #include "neural/register.h"
 #include "neural/shared_params.h"
 #include "search/classic/node.h"
+#include "utils/atomic.h"
+#include "utils/numa.h"
 #include "utils/optionsparser.h"
+#include "utils/trace.h"
 
 namespace lczero {
 namespace {
@@ -47,6 +53,8 @@ const OptionId kMaxBatchSizeId{"max-batch-size", "",
                                "Maximum batch size to benchmark."};
 const OptionId kBatchStepId{"batch-step", "",
                             "Step of batch size in benchmark."};
+const OptionId kHeaderOnlyOnceId{"header-only-once", "",
+                                 "Print CSV header only once."};
 const OptionId kFenId{"fen", "", "Benchmark initial position FEN."};
 
 const OptionId kClippyId{"clippy", "", "Enable helpful assistant."};
@@ -78,12 +86,14 @@ void Clippy(std::string title, std::string msg3, std::string best3,
 void BackendBenchmark::Run() {
   OptionsParser options;
   SharedBackendParams::Populate(&options);
+  Numa::Init(&options);
   options.Add<IntOption>(kThreadsOptionId, 1, 128) = kDefaultThreads;
 
   options.Add<IntOption>(kBatchesId, 1, 999999999) = 100;
   options.Add<IntOption>(kStartBatchSizeId, 1, 1024) = 1;
   options.Add<IntOption>(kMaxBatchSizeId, 1, 1024) = 256;
   options.Add<IntOption>(kBatchStepId, 1, 256) = 1;
+  options.Add<BoolOption>(kHeaderOnlyOnceId) = false;
   options.Add<StringOption>(kFenId) = ChessBoard::kStartposFen;
   options.Add<BoolOption>(kClippyId) = false;
 
@@ -93,17 +103,97 @@ void BackendBenchmark::Run() {
     auto option_dict = options.GetOptionsDict();
 
     auto backend = BackendManager::Get()->CreateFromParams(option_dict);
+    const int threads = option_dict.Get<int>(kThreadsOptionId);
 
     classic::NodeTree tree;
     tree.ResetToPosition(option_dict.Get<std::string>(kFenId), {});
     EvalPosition pos{tree.GetPositionHistory().GetPositions(), {}};
+    std::vector<std::thread> handles;
 
-    // Do any backend initialization outside the loop.
-    auto warmup = backend->CreateComputation();
-    warmup->AddInput(pos, {});
-    warmup->ComputeBlocking();
+    Numa::ReserveSearchWorkers(threads);
 
     const int batches = option_dict.Get<int>(kBatchesId);
+    using tp = std::chrono::time_point<std::chrono::steady_clock>;
+    std::vector<std::vector<tp>> ends(threads);
+    for (auto& vend : ends) {
+      vend.resize(batches + 1);
+    }
+    std::vector<std::chrono::duration<double>> times(batches);
+    std::atomic<int> batches_started{0};
+    std::atomic<size_t> first_thread_done{1};
+    std::vector<tp> first_batch_times(threads + 1);
+    std::vector<WaitableAtomic<int>> thread_counts(threads);
+    for (auto& count : thread_counts) {
+      count.store(-1, std::memory_order_relaxed);
+    }
+    WaitableAtomic<int> batch_size{0};
+
+    absl::Cleanup stop_threads = [&]() {
+      batch_size.store(-1, std::memory_order_relaxed);
+      batch_size.notify_all();
+      for (auto& handle : handles) {
+        handle.join();
+      }
+    };
+
+    // Do any backend initialization outside the loop.
+    auto compute = [&](int tid) {
+      if (tid > 0 || batch_size.load(std::memory_order_acquire) == 0) {
+        Numa::BindThread(tid);
+        // Give GPU enough work to make it go from idle clocks to max clocks.
+        for (int i = 0; i < 2; i++) {
+          auto warmup = backend->CreateComputation();
+          for (int j = 0; j < option_dict.Get<int>(kMaxBatchSizeId); ++j) {
+            warmup->AddInput(pos, {});
+          }
+          warmup->ComputeBlocking();
+        }
+        if (tid == 0) return;
+        thread_counts[tid].store(0, std::memory_order_release);
+        thread_counts[tid].notify_one();
+      }
+      int bs;
+      while (batch_size.load(std::memory_order_relaxed) >= 0) {
+        batch_size.wait(0, std::memory_order_relaxed);
+        bs = batch_size.load(std::memory_order_acquire);
+        if (bs < 0) break;
+        assert(bs > 0);
+        int count = 0;
+        bool first = true;
+        auto& end = ends[tid];
+        // Ignore the first batch to let GPU queue fill for stable measurements.
+        while (batches_started++ < batches) {
+          // Put i copies of tree root node into computation and compute.
+          auto computation = backend->CreateComputation();
+          for (int k = 0; k < bs; k++) {
+            computation->AddInput(pos, {});
+          }
+          computation->ComputeBlocking();
+          end[count++] = std::chrono::steady_clock::now();
+          if (first) {
+            size_t idx =
+                first_thread_done.fetch_add(1, std::memory_order_relaxed);
+            first_batch_times[idx] = end[0];
+            first = false;
+          }
+        }
+        thread_counts[tid].store(count, std::memory_order_release);
+        thread_counts[tid].notify_one();
+        if (tid == 0) break;
+        thread_counts[tid].wait(count, std::memory_order_relaxed);
+      }
+    };
+    for (int t = 1; t < threads; t++) {
+      handles.emplace_back(compute, t);
+    }
+    compute(0);
+
+    backend->UpdateConfiguration(option_dict);
+
+    for (int t = 1; t < threads; t++) {
+      thread_counts[t].wait(-1, std::memory_order_acquire);
+      thread_counts[t].store(-1, std::memory_order_relaxed);
+    }
 
     int best = 1;
     int best2 = 1;
@@ -112,29 +202,107 @@ void BackendBenchmark::Run() {
     float best_nps2 = 0.0f;
     float best_nps3 = 0.0f;
     std::optional<std::chrono::time_point<std::chrono::steady_clock>> pending;
-
     for (int i = option_dict.Get<int>(kStartBatchSizeId);
          i <= option_dict.Get<int>(kMaxBatchSizeId);
          i += option_dict.Get<int>(kBatchStepId)) {
-      const auto start = std::chrono::steady_clock::now();
-      // TODO: support threads not equal to 1 to be able to more sensibly test
-      // multiplexing backend.
-      for (int j = 0; j < batches; j++) {
-        // Put i copies of tree root node into computation and compute.
-        auto computation = backend->CreateComputation();
-        for (int k = 0; k < i; k++) {
-          computation->AddInput(pos, {});
-        }
-        computation->ComputeBlocking();
+      LCTRACE_FUNCTION_SCOPE;
+
+      first_batch_times[0] = std::chrono::steady_clock::now();
+
+      first_thread_done.store(1, std::memory_order_relaxed);
+
+      batches_started.store(0, std::memory_order_relaxed);
+
+      batch_size.store(i, std::memory_order_release);
+      batch_size.notify_all();
+
+      compute(0);
+
+      for (int t = 0; t < threads; t++) {
+        thread_counts[t].wait(-1, std::memory_order_acquire);
       }
 
-      const auto end = std::chrono::steady_clock::now();
-      std::chrono::duration<double> time = end - start;
-      const auto nps = i * batches / time.count();
-      std::cout << "Benchmark batch size " << i
-                << " with inference average time "
-                << time.count() / batches * 1000 << "ms - throughput " << nps
-                << " nps." << std::endl;
+      batch_size.store(0, std::memory_order_relaxed);
+
+      double stddev = 0;
+      double total = 0;
+      int batches_done = 0;
+      for (int t = 0; t < threads; t++) {
+        for (int j = 1; j < thread_counts[t]; j++) {
+          times[batches_done] = (ends[t][j] - ends[t][j - 1]) / threads;
+          total += times[batches_done].count();
+          batches_done++;
+        }
+        thread_counts[t].store(-1, std::memory_order_relaxed);
+        thread_counts[t].notify_one();
+      }
+
+      double mean = total / batches_done;
+
+      for (int j = 0; j < batches_done; j++) {
+        double diff = times[j].count() - mean;
+        stddev += diff * diff;
+      }
+      stddev = std::sqrt(stddev / (batches_done - 1));
+      double cv = stddev / mean;
+
+      std::sort(times.begin(), times.begin() + batches_done);
+
+      mean *= 1000;
+
+      const auto nps = i * batches_done / total;
+      const auto median = batches_done % 2 == 0
+                              ? 2 * i /
+                                    (times[batches_done / 2 - 1].count() +
+                                     times[batches_done / 2].count())
+                              : i / times[batches_done / 2].count();
+      if (option_dict.Get<bool>(kHeaderOnlyOnceId)
+              ? i == option_dict.Get<int>(kStartBatchSizeId)
+              : ((i - option_dict.Get<int>(kStartBatchSizeId)) /
+                     option_dict.Get<int>(kBatchStepId) % 32 ==
+                 0)) {
+        std::cout << "size,"
+                     " mean nps,"
+                     " mean ms,"
+                     "   sdev,"
+                     "     cv,"
+                     " max nps,"
+                     "  median,"
+                     " min nps,"
+                     " first max,"
+                     " first mean"
+                  << std::endl;
+      }
+      using DurationMS = std::chrono::duration<double, std::milli>;
+      double first_max = 0.0;
+      double first_mean = 0.0;
+      for (size_t j = 1; j < first_batch_times.size(); j++) {
+        first_max = std::max(first_max, DurationMS(first_batch_times[j] -
+                                                   first_batch_times[j - 1])
+                                            .count());
+      }
+      first_mean =
+          DurationMS(first_batch_times.back() - first_batch_times.front())
+              .count() /
+          threads;
+      // clang-format off
+      std::cout << std::setw(4) << i << ","
+                << std::fixed << std::setprecision(0)
+                << std::setw(9) << nps << ","
+                << std::defaultfloat << std::setprecision(4)
+                << std::setw(8) << mean  << ","
+                << std::fixed << std::setprecision(4)
+                << std::setw(7) << stddev * 1000 << ","
+                << std::setw(7) << cv << ","
+                << std::fixed << std::setprecision(0)
+                << std::setw(8) << i / times[0].count() << ","
+                << std::setw(8) << median << ","
+                << std::setw(8) << i / times[batches_done - 1].count() << ","
+                << std::fixed << std::setprecision(4)
+                << std::setw(10) << first_max << ","
+                << std::setw(11) << first_mean
+                << std::endl;
+      // clang-format on
 
       if (option_dict.Get<bool>(kClippyId)) {
         float nps_ingame = std::pow((nps + best_nps) / 2, 1.085);
@@ -163,7 +331,8 @@ void BackendBenchmark::Run() {
           }
         }
         if (pending) {
-          time = std::chrono::steady_clock::now() - *pending;
+          std::chrono::duration<double> time =
+              std::chrono::steady_clock::now() - *pending;
           if (time.count() > 10) {
             Clippy("Recommended minibatch-size for this net (so far):",
                    "1s/move   (Bullet):     ", std::to_string(best3),

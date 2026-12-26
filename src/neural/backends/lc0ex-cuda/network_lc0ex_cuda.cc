@@ -34,7 +34,10 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <cstdio>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <semaphore>
 #include <span>
@@ -47,6 +50,8 @@
 #include "absl/algorithm/container.h"
 #include "neural/backend.h"
 #include "neural/encoder.h"
+#include "neural/factory.h"
+#include "neural/network.h"
 #include "neural/loader.h"
 #include "neural/onnx/converter.h"
 #include "neural/register.h"
@@ -58,6 +63,7 @@
 #include "utils/exception.h"
 #include "utils/fastmath.h"
 #include "utils/logging.h"
+#include "utils/trace.h"
 
 namespace lczero {
 namespace {
@@ -384,15 +390,19 @@ void UploadWeights(const WeightsFile& weights, lc0ex::Executable& executable,
 
 BackendAttributes MakeBackendAttributes(const WeightsFile& weights) {
   const auto& format = weights.format().network_format();
-  return {
-      .has_mlh =
-          format.moves_left() != pblczero::NetworkFormat::MOVES_LEFT_NONE,
-      .has_wdl = format.output() == pblczero::NetworkFormat::OUTPUT_WDL,
-      .runs_on_cpu = false,
-      .suggested_num_search_threads = 2,
-      .recommended_batch_size = 0,
-      .maximum_batch_size = 0,
-  };
+  // BackendAttributes has constructors on this branch, so no designated
+  // initializers; `{}` zeroes every field the list below does not name.
+  BackendAttributes attributes{};
+  attributes.has_mlh =
+      format.moves_left() != pblczero::NetworkFormat::MOVES_LEFT_NONE;
+  attributes.has_wdl = format.output() == pblczero::NetworkFormat::OUTPUT_WDL;
+  attributes.runs_on_cpu = false;
+  attributes.concurrent_add_input = false;
+  attributes.suggested_num_search_threads = 2;
+  attributes.recommended_batch_size = 0;
+  attributes.maximum_batch_size = 0;
+  attributes.preferred_batch_step = 1;  // Network::GetPreferredBatchStep()'s default.
+  return attributes;
 }
 
 void DecodeWdl(std::span<const float> logits, EvalResultPtr result) {
@@ -406,20 +416,48 @@ void DecodeWdl(std::span<const float> logits, EvalResultPtr result) {
   if (result.d) *result.d = draw * scale;
 }
 
+// The semaphore admits `concurrency` threads; this hands each of them a
+// distinct index so they address disjoint cached executions.
+struct ExecutionSlotPool {
+  std::mutex mutex;
+  std::vector<bool> in_use;
+};
+
 class ExecutionPermit {
  public:
-  explicit ExecutionPermit(std::counting_semaphore<>& semaphore)
-      : semaphore_(semaphore) {
+  ExecutionPermit(std::counting_semaphore<>& semaphore,
+                  ExecutionSlotPool* pool = nullptr)
+      : semaphore_(semaphore), pool_(pool) {
     semaphore_.acquire();
+    if (pool_) {
+      std::lock_guard<std::mutex> lock(pool_->mutex);
+      for (std::size_t i = 0; i < pool_->in_use.size(); ++i) {
+        if (!pool_->in_use[i]) {
+          pool_->in_use[i] = true;
+          index_ = i;
+          break;
+        }
+      }
+    }
   }
 
-  ~ExecutionPermit() { semaphore_.release(); }
+  ~ExecutionPermit() {
+    if (pool_) {
+      std::lock_guard<std::mutex> lock(pool_->mutex);
+      pool_->in_use[index_] = false;
+    }
+    semaphore_.release();
+  }
 
   ExecutionPermit(const ExecutionPermit&) = delete;
   ExecutionPermit& operator=(const ExecutionPermit&) = delete;
 
+  std::size_t index() const { return index_; }
+
  private:
   std::counting_semaphore<>& semaphore_;
+  ExecutionSlotPool* pool_ = nullptr;
+  std::size_t index_ = 0;
 };
 
 class Lc0exCudaBackend;
@@ -433,7 +471,7 @@ class Lc0exCudaBackendComputation final : public BackendComputation {
   AddInputResult AddInput(const EvalPosition& pos,
                           EvalResultPtr result) override;
 
-  void ComputeBlocking() override;
+  void ComputeBlocking(ComputationCallback callback) override;
 
  private:
   struct Entry {
@@ -450,6 +488,25 @@ class Lc0exCudaBackendComputation final : public BackendComputation {
   AtomicVector<Entry> entries_;
 };
 
+// `auto` is the DAG graph (R34). R22 keyed this on the configured concurrency,
+// because the graph then measured +25 % with one execution slot in flight and
+// -9 % with two. That penalty was the graph serialising against *synchronous*
+// host-to-device copies, not against the second slot: once the copies moved onto
+// the slot's non-blocking stream the sign flipped, and the graph is now +7.2 %
+// at two threads and batch 16 and never negative in a search. `linear` and `off`
+// remain for diagnosis -- `off` in particular, because a graph-launched backend
+// needs `nsys --cuda-graph-trace=node` to show its kernels at all.
+lc0ex::GraphMode ResolveGraphMode(const std::string& value) {
+  if (value == "dag" || value == "on") return lc0ex::GraphMode::kDag;
+  if (value == "linear") return lc0ex::GraphMode::kLinear;
+  if (value == "off") return lc0ex::GraphMode::kOff;
+  if (value != "auto") {
+    throw Exception("Unknown lc0ex graph mode '" + value +
+                    "'; expected auto, dag, linear or off.");
+  }
+  return lc0ex::GraphMode::kDag;
+}
+
 class Lc0exCudaBackend final : public Backend {
  public:
   Lc0exCudaBackend(const WeightsFile& weights, const OptionsDict& options,
@@ -462,6 +519,26 @@ class Lc0exCudaBackend final : public Backend {
         weights_path_(options.Get<std::string>(SharedBackendParams::kWeightsId)),
         input_format_(weights.format().network_format().input()) {
     UpdateConfiguration(options);
+    Setup(weights, backend_options);
+  }
+
+  // The old-interface path (lc0ex-cuda-net, for demux). No search options:
+  // demux encodes the inputs and applies the policy softmax itself.
+  struct NetworkPath {};
+  Lc0exCudaBackend(const WeightsFile& weights,
+                   const OptionsDict& backend_options, NetworkPath)
+      : attributes_(MakeBackendAttributes(weights)),
+        execution_semaphore_(
+            backend_options.GetOrDefault<int>("concurrency", 1)),
+        input_format_(weights.format().network_format().input()) {
+    Setup(weights, backend_options);
+  }
+
+  void Setup(const WeightsFile& weights, const OptionsDict& backend_options) {
+    const int concurrency =
+        std::max(1, backend_options.GetOrDefault<int>("concurrency", 1));
+    execution_slot_pool_.in_use.assign(concurrency, false);
+    executions_.resize(concurrency);
 
     const std::string lc0ex_path = backend_options.Get<std::string>("lc0ex");
     if (lc0ex_path.empty()) {
@@ -471,14 +548,100 @@ class Lc0exCudaBackend final : public Backend {
     const auto executable_proto = LoadExecutableFile(lc0ex_path);
     CheckNetworkFingerprint(weights, executable_proto);
 
+    // Off by default: it is a strict win only above the ladder's dense band,
+    // which a search at --minibatch-size equal to the top dense rung never
+    // reaches. Worth turning on for a minibatch-128 configuration.
+    split_programs_ = backend_options.GetOrDefault<bool>("split_programs", false);
     const int gpu = backend_options.GetOrDefault<int>("gpu", 0);
-    runtime_ = lc0ex::CreateLc0exCudaRuntime(gpu);
+    runtime_ = lc0ex::CreateLc0exCudaRuntime(
+        gpu, ResolveGraphMode(
+                 backend_options.GetOrDefault<std::string>("graph", "auto")));
     executable_ = runtime_->Load(executable_proto);
     InitializePrograms();
     UploadWeights(weights, *executable_, backend_options);
   }
 
+  ~Lc0exCudaBackend() override {
+    // Members are destroyed in reverse declaration order, which would free the
+    // Executable before the Executions that point into it: ~Lc0exCudaExecution
+    // reads executable_->context_retained_, synchronises the slot's stream and
+    // frees pinned staging in that context. Clearing the cache here is what
+    // orders it correctly. Without this every lc0ex process segfaults on exit,
+    // after all of its output, which is why it went unnoticed for three rounds.
+    executions_.clear();
+  }
+
   BackendAttributes GetAttributes() const override { return attributes_; }
+
+  std::size_t MaxBatch() const { return programs_.back().batch_size; }
+  bool HasMlhOutput() const { return programs_.front().output_mlh != nullptr; }
+  // 40baf4c5 has no error output (the error-head commit is not in this base; D4 = off).
+  bool HasErrOutput() const { return false; }
+
+  // One batch of encoded positions (n <= MaxBatch()), outputs raw: policy and
+  // WDL logits, moves left, error. The middle of
+  // Lc0exCudaBackendComputation::ComputeBlocking, for the Network path.
+  void EvaluatePlanes(const std::uint64_t* masks_in, const float* values_in,
+                      std::size_t n, float* policy, float* wdl, float* mlh,
+                      float* err) {
+    LCTRACE_FUNCTION_SCOPE;
+    const auto split = FindSplit(n);
+    const ProgramSpec& program = split ? *split->first : FindProgram(n);
+    const std::size_t padded =
+        split ? split->first_count + split->second->batch_size
+              : program.batch_size;
+    // Padding slots hold copies of the last position (see ComputeBlocking).
+    std::vector<std::uint64_t> masks(padded * kInputPlanes);
+    std::vector<float> values(padded * kInputPlanes);
+    for (std::size_t sample = 0; sample < padded; ++sample) {
+      const std::size_t from = std::min(sample, n - 1) * kInputPlanes;
+      std::copy_n(masks_in + from, kInputPlanes,
+                  masks.begin() + sample * kInputPlanes);
+      std::copy_n(values_in + from, kInputPlanes,
+                  values.begin() + sample * kInputPlanes);
+    }
+    const auto mask_bytes =
+        std::as_bytes(std::span<const std::uint64_t>(masks));
+    const auto value_bytes = std::as_bytes(std::span<const float>(values));
+
+    ExecutionPermit permit(execution_semaphore_, &execution_slot_pool_);
+    const auto part = [&](const ProgramSpec& spec, std::size_t offset,
+                          std::size_t count) {
+      lc0ex::Execution& execution = GetExecution(permit.index(), spec);
+      execution.GetBuffer(*spec.input_masks)
+          .CopyFromHostAsync(
+              mask_bytes.subspan(offset * kInputPlanes * sizeof(std::uint64_t)),
+              spec.batch_size * kInputPlanes * sizeof(std::uint64_t));
+      execution.GetBuffer(*spec.input_values)
+          .CopyFromHostAsync(
+              value_bytes.subspan(offset * kInputPlanes * sizeof(float)),
+              spec.batch_size * kInputPlanes * sizeof(float));
+      execution.Run();
+      execution.GetBuffer(*spec.output_policy)
+          .CopyToHostAsync(std::as_writable_bytes(std::span<float>(
+                               policy + offset * kNumOutputPolicy,
+                               count * kNumOutputPolicy)),
+                           count * kNumOutputPolicy * sizeof(float));
+      execution.GetBuffer(*spec.output_wdl)
+          .CopyToHostAsync(std::as_writable_bytes(std::span<float>(
+                               wdl + offset * kNumWdlOutputs,
+                               count * kNumWdlOutputs)),
+                           count * kNumWdlOutputs * sizeof(float));
+      if (spec.output_mlh && mlh) {
+        execution.GetBuffer(*spec.output_mlh)
+            .CopyToHostAsync(std::as_writable_bytes(
+                                 std::span<float>(mlh + offset, count)),
+                             count * sizeof(float));
+      }
+      execution.Synchronize();
+    };
+    if (split) {
+      part(*split->first, 0, split->first_count);
+      part(*split->second, split->first_count, n - split->first_count);
+    } else {
+      part(program, 0, n);
+    }
+  }
 
   std::unique_ptr<BackendComputation> CreateComputation() override {
     return std::make_unique<Lc0exCudaBackendComputation>(this);
@@ -503,6 +666,40 @@ class Lc0exCudaBackend final : public Backend {
     return UPDATE_OK;
   }
 
+  // LC0EX_BATCH_HIST=1 records the batch sizes the search actually asks for.
+  // The ladder rounds each one UP to the next compiled program, so the shape of
+  // this histogram -- not the rung rates -- decides how much of the machine the
+  // deployed artifact really uses. Printed once at exit.
+  static void RecordBatch(std::size_t batch_size, std::size_t program_size) {
+    static const bool enabled = [] {
+      const char* value = std::getenv("LC0EX_BATCH_HIST");
+      return value != nullptr && value[0] == '1';
+    }();
+    if (!enabled) return;
+    static std::mutex mutex;
+    static std::map<std::size_t, std::size_t> requested;
+    static std::size_t asked = 0;
+    static std::size_t served = 0;
+    static bool registered = false;
+    const std::lock_guard<std::mutex> lock(mutex);
+    requested[batch_size]++;
+    asked += batch_size;
+    served += program_size;
+    if (!registered) {
+      registered = true;
+      std::atexit([] {
+        std::fprintf(stderr, "\n### lc0ex batch histogram (requested -> count)\n");
+        for (const auto& [size, count] : requested) {
+          std::fprintf(stderr, "%zu %zu\n", size, count);
+        }
+        std::fprintf(stderr, "### positions asked %zu, positions computed %zu, "
+                             "ladder efficiency %.4f\n",
+                     asked, served,
+                     served ? static_cast<double>(asked) / served : 0.0);
+      });
+    }
+  }
+
   const ProgramSpec& FindProgram(std::size_t batch_size) const {
     const auto iter = std::lower_bound(
         programs_.begin(), programs_.end(), batch_size,
@@ -513,12 +710,67 @@ class Lc0exCudaBackend final : public Backend {
       throw Exception("NN input exceeds maximum lc0ex batch size of " +
                       std::to_string(attributes_.maximum_batch_size) + ".");
     }
+    RecordBatch(batch_size, iter->batch_size);
     return *iter;
   }
 
-  std::unique_ptr<lc0ex::Execution> CreateExecution(
-      const ProgramSpec& program) {
-    return executable_->CreateExecution(*program.program);
+  // Two programs instead of one padded program. For a formed batch `b` with
+  // rungs r1 <= b < round_up, running r1 on the first r1 positions and the
+  // smallest rung >= (b - r1) on the rest computes r1 + r2 padded positions
+  // instead of round_up. Taken only when that is a strict saving by at least
+  // `kSplitMargin`, because the split costs a second launch sequence and a
+  // second output gather.
+  //
+  // Returns nullptr when the batch is on a rung, when no split helps, or when
+  // the option is off.
+  struct SplitPlan {
+    const ProgramSpec* first;
+    const ProgramSpec* second;
+    std::size_t first_count;
+  };
+
+  std::optional<SplitPlan> FindSplit(std::size_t batch_size) const {
+    if (!split_programs_) return std::nullopt;
+    const auto up = std::lower_bound(
+        programs_.begin(), programs_.end(), batch_size,
+        [](const ProgramSpec& program, std::size_t size) {
+          return program.batch_size < size;
+        });
+    if (up == programs_.end()) return std::nullopt;
+    if (up->batch_size == batch_size) return std::nullopt;  // already exact
+    if (up == programs_.begin()) return std::nullopt;       // below every rung
+
+    const ProgramSpec& first = *(up - 1);          // largest rung < batch_size
+    const std::size_t rest = batch_size - first.batch_size;
+    const auto second = std::lower_bound(
+        programs_.begin(), programs_.end(), rest,
+        [](const ProgramSpec& program, std::size_t size) {
+          return program.batch_size < size;
+        });
+    if (second == programs_.end()) return std::nullopt;
+
+    const std::size_t split_padded = first.batch_size + second->batch_size;
+    if (split_padded + kSplitMargin > up->batch_size) return std::nullopt;
+    return SplitPlan{&first, &(*second), first.batch_size};
+  }
+
+  // One Execution per (concurrency slot, program), created on first use and
+  // kept for the backend's lifetime. Rebuilding it per inference cost a slot
+  // acquisition plus two heap vectors for each of the ~232 nodes, and with a
+  // graph mode it would also rebuild the graph every time.
+  lc0ex::Execution& GetExecution(std::size_t slot, const ProgramSpec& program) {
+    auto& by_program = executions_[slot];
+    const auto* key = program.program;
+    const auto iter = by_program.find(key);
+    if (iter != by_program.end()) return *iter->second;
+    // Every program on this concurrency slot shares one device execution
+    // slot: only one of them is ever in flight here.
+    lc0ex::Execution* sibling =
+        by_program.empty() ? nullptr : by_program.begin()->second.get();
+    auto execution = executable_->CreateExecution(*program.program, sibling);
+    auto* result = execution.get();
+    by_program.emplace(key, std::move(execution));
+    return *result;
   }
 
  private:
@@ -573,8 +825,15 @@ class Lc0exCudaBackend final : public Backend {
         static_cast<int>(programs_.back().batch_size);
   }
 
+  static constexpr std::size_t kSplitMargin = 8;
+
   BackendAttributes attributes_;
+  bool split_programs_ = false;
   std::counting_semaphore<> execution_semaphore_;
+  ExecutionSlotPool execution_slot_pool_;
+  std::vector<std::unordered_map<const lc0ex::Program*,
+                                 std::unique_ptr<lc0ex::Execution>>>
+      executions_;
   const std::string backend_options_;
   const std::string weights_path_;
   const pblczero::NetworkFormat::InputFormat input_format_;
@@ -634,52 +893,99 @@ void Lc0exCudaBackendComputation::DecodePolicy(
   for (float& value : entry.result.p) value *= scale;
 }
 
-void Lc0exCudaBackendComputation::ComputeBlocking() {
+void Lc0exCudaBackendComputation::ComputeBlocking(
+    ComputationCallback callback) {
   const std::size_t actual_batch = entries_.size();
-  if (actual_batch == 0) return;
+  // The search counts waiting workers down in the callback, so it fires exactly
+  // once per call, empty batch included.
+  if (actual_batch == 0) {
+    callback(ComputationEvent::FIRST_BACKEND_IDLE);
+    return;
+  }
 
-  const ProgramSpec& program = backend_->FindProgram(actual_batch);
-  auto execution = backend_->CreateExecution(program);
+  const auto split = backend_->FindSplit(actual_batch);
+  const ProgramSpec& program =
+      split ? *split->first : backend_->FindProgram(actual_batch);
 
-  std::vector<std::uint64_t> masks(actual_batch * kInputPlanes);
-  std::vector<float> values(actual_batch * kInputPlanes);
-  for (std::size_t sample = 0; sample < actual_batch; ++sample) {
+  // A batch between rungs runs the next rung's program. Its padding slots must
+  // hold real positions: left unset they keep whatever the planner last put in
+  // that memory, which decodes as boards full of pieces -- their edge lists
+  // overflow and every block takes the exact dense fallback for them (b65 on a
+  // 128 rung: 15.0 ms instead of 11.6). Copies of the last position cost what a
+  // real position costs.
+  const std::size_t padded_batch =
+      split ? split->first_count + split->second->batch_size
+            : program.batch_size;
+  std::vector<std::uint64_t> masks(padded_batch * kInputPlanes);
+  std::vector<float> values(padded_batch * kInputPlanes);
+  for (std::size_t sample = 0; sample < padded_batch; ++sample) {
     const std::size_t offset = sample * kInputPlanes;
-    std::copy(entries_[sample].masks.begin(), entries_[sample].masks.end(),
-              masks.begin() + offset);
-    std::copy(entries_[sample].values.begin(), entries_[sample].values.end(),
+    const auto& entry = entries_[std::min(sample, actual_batch - 1)];
+    std::copy(entry.masks.begin(), entry.masks.end(), masks.begin() + offset);
+    std::copy(entry.values.begin(), entry.values.end(),
               values.begin() + offset);
   }
 
   const auto mask_bytes = std::as_bytes(std::span<const std::uint64_t>(masks));
   const auto value_bytes = std::as_bytes(std::span<const float>(values));
-  execution->GetBuffer(*program.input_masks)
-      .CopyFromHost(mask_bytes, mask_bytes.size());
-  execution->GetBuffer(*program.input_values)
-      .CopyFromHost(value_bytes, value_bytes.size());
 
   std::vector<float> policy(actual_batch * kNumOutputPolicy);
   std::vector<float> wdl(actual_batch * kNumWdlOutputs);
   std::vector<float> mlh;
   if (program.output_mlh) mlh.resize(actual_batch);
 
-  {
-    ExecutionPermit permit(backend_->execution_semaphore_);
-    execution->Run();
-    execution->Synchronize();
-  }
-
   const auto policy_bytes = std::as_writable_bytes(std::span<float>(policy));
-  execution->GetBuffer(*program.output_policy)
-      .CopyToHost(policy_bytes, policy_bytes.size());
   const auto wdl_bytes = std::as_writable_bytes(std::span<float>(wdl));
-  execution->GetBuffer(*program.output_wdl)
-      .CopyToHost(wdl_bytes, wdl_bytes.size());
-  if (program.output_mlh) {
-    const auto mlh_bytes = std::as_writable_bytes(std::span<float>(mlh));
-    execution->GetBuffer(*program.output_mlh)
-        .CopyToHost(mlh_bytes, mlh_bytes.size());
+
+  // Everything is issued on this slot's stream, so the copies overlap another
+  // slot's kernels. All of it, including the reads, completes at Synchronize().
+  //
+  // `part` runs `count` positions starting at `offset` on one program. The two
+  // halves of a split share one device slot, so the first is fully synchronised
+  // -- outputs already copied out -- before the second touches the allocation.
+  {
+    ExecutionPermit permit(backend_->execution_semaphore_,
+                           &backend_->execution_slot_pool_);
+    const auto part = [&](const ProgramSpec& spec, std::size_t offset,
+                          std::size_t count) {
+      lc0ex::Execution& execution =
+          backend_->GetExecution(permit.index(), spec);
+      execution.GetBuffer(*spec.input_masks)
+          .CopyFromHostAsync(
+              mask_bytes.subspan(offset * kInputPlanes * sizeof(std::uint64_t)),
+              spec.batch_size * kInputPlanes * sizeof(std::uint64_t));
+      execution.GetBuffer(*spec.input_values)
+          .CopyFromHostAsync(
+              value_bytes.subspan(offset * kInputPlanes * sizeof(float)),
+              spec.batch_size * kInputPlanes * sizeof(float));
+      execution.Run();
+      execution.GetBuffer(*spec.output_policy)
+          .CopyToHostAsync(
+              policy_bytes.subspan(offset * kNumOutputPolicy * sizeof(float)),
+              count * kNumOutputPolicy * sizeof(float));
+      execution.GetBuffer(*spec.output_wdl)
+          .CopyToHostAsync(
+              wdl_bytes.subspan(offset * kNumWdlOutputs * sizeof(float)),
+              count * kNumWdlOutputs * sizeof(float));
+      if (spec.output_mlh) {
+        const auto mlh_bytes = std::as_writable_bytes(std::span<float>(mlh));
+        execution.GetBuffer(*spec.output_mlh)
+            .CopyToHostAsync(mlh_bytes.subspan(offset * sizeof(float)),
+                             count * sizeof(float));
+      }
+      execution.Synchronize();
+    };
+
+    if (split) {
+      part(*split->first, 0, split->first_count);
+      part(*split->second, split->first_count,
+           actual_batch - split->first_count);
+    } else {
+      part(program, 0, actual_batch);
+    }
   }
+  // The device is idle from here on; decoding is host work (as wrapper.cc).
+  callback(ComputationEvent::FIRST_BACKEND_IDLE);
 
   for (std::size_t sample = 0; sample < actual_batch; ++sample) {
     const Entry& entry = entries_[sample];
@@ -695,6 +1001,10 @@ void Lc0exCudaBackendComputation::ComputeBlocking() {
     if (entry.result.m) {
       *entry.result.m = mlh.empty() ? 0.0f : mlh[sample];
     }
+    // No error output in the artifact: report zero uncertainty, as every other
+    // backend does for a net without an error head (GetEVal()'s default).
+    // Unwritten, the memcache hands the search an uninitialised value.
+    if (entry.result.e) *entry.result.e = 0.0f;
   }
 }
 
@@ -723,6 +1033,122 @@ class Lc0exCudaBackendFactory final : public BackendFactory {
 };
 
 REGISTER_BACKEND(Lc0exCudaBackendFactory)
+
+// lc0ex under the old Network interface, so Menkib's demux can carry it.
+class Lc0exCudaNetwork;
+
+class Lc0exCudaNetworkComputation final : public NetworkComputation {
+ public:
+  explicit Lc0exCudaNetworkComputation(Lc0exCudaBackend* backend)
+      : backend_(backend) {}
+
+  void AddInput(InputPlanes&& input) override {
+    if (input.size() != kInputPlanes) {
+      throw Exception("lc0ex-cuda-net: unexpected input plane count.");
+    }
+    for (const auto& plane : input) {
+      masks_.push_back(plane.mask);
+      values_.push_back(plane.value);
+    }
+    ++batch_;
+  }
+
+  void ComputeBlocking() override {
+    LCTRACE_FUNCTION_SCOPE;
+    if (batch_ == 0) return;
+    policy_.resize(batch_ * kNumOutputPolicy);
+    std::vector<float> wdl(batch_ * kNumWdlOutputs);
+    if (backend_->HasMlhOutput()) mlh_.resize(batch_);
+    if (backend_->HasErrOutput()) err_.resize(batch_);
+    const std::size_t top = backend_->MaxBatch();
+    for (std::size_t start = 0; start < batch_; start += top) {
+      const std::size_t n = std::min(top, batch_ - start);
+      backend_->EvaluatePlanes(
+          masks_.data() + start * kInputPlanes,
+          values_.data() + start * kInputPlanes, n,
+          policy_.data() + start * kNumOutputPolicy,
+          wdl.data() + start * kNumWdlOutputs,
+          mlh_.empty() ? nullptr : mlh_.data() + start,
+          err_.empty() ? nullptr : err_.data() + start);
+    }
+    q_.resize(batch_);
+    d_.resize(batch_);
+    for (std::size_t sample = 0; sample < batch_; ++sample) {
+      const float* logits = wdl.data() + sample * kNumWdlOutputs;
+      const float maximum = std::max({logits[0], logits[1], logits[2]});
+      const float win = std::exp(logits[0] - maximum);
+      const float draw = std::exp(logits[1] - maximum);
+      const float loss = std::exp(logits[2] - maximum);
+      const float scale = 1.0f / (win + draw + loss);
+      q_[sample] = (win - loss) * scale;
+      d_[sample] = draw * scale;
+    }
+  }
+
+  int GetBatchSize() const override { return static_cast<int>(batch_); }
+  float GetQVal(int sample) const override { return q_[sample]; }
+  float GetDVal(int sample) const override { return d_[sample]; }
+  float GetEVal(int sample) const override {
+    return err_.empty() ? 0.0f : err_[sample];
+  }
+  float GetPVal(int sample, int move_id) const override {
+    return policy_[sample * kNumOutputPolicy + move_id];
+  }
+  float GetMVal(int sample) const override {
+    return mlh_.empty() ? 0.0f : mlh_[sample];
+  }
+
+ private:
+  Lc0exCudaBackend* backend_;
+  std::size_t batch_ = 0;
+  std::vector<std::uint64_t> masks_;
+  std::vector<float> values_;
+  std::vector<float> policy_;
+  std::vector<float> q_;
+  std::vector<float> d_;
+  std::vector<float> mlh_;
+  std::vector<float> err_;
+};
+
+class Lc0exCudaNetwork final : public Network {
+ public:
+  Lc0exCudaNetwork(const WeightsFile& weights, const OptionsDict& options)
+      : backend_(weights, options, Lc0exCudaBackend::NetworkPath{}),
+        capabilities_{weights.format().network_format().input(),
+                      weights.format().network_format().output(),
+                      weights.format().network_format().moves_left()},
+        threads_(std::max(1, options.GetOrDefault<int>("concurrency", 1))),
+        batch_step_(std::max(1, options.GetOrDefault<int>("batch_step", 8))) {}
+
+  const NetworkCapabilities& GetCapabilities() const override {
+    return capabilities_;
+  }
+  std::unique_ptr<NetworkComputation> NewComputation() override {
+    return std::make_unique<Lc0exCudaNetworkComputation>(&backend_);
+  }
+  // One per execution slot; demux adds one more worker for a GPU child.
+  int GetThreads() const override { return threads_; }
+  int GetMiniBatchSize() const override {
+    return static_cast<int>(backend_.MaxBatch());
+  }
+  int GetPreferredBatchStep() const override { return batch_step_; }
+
+ private:
+  Lc0exCudaBackend backend_;
+  NetworkCapabilities capabilities_;
+  int threads_;
+  int batch_step_;
+};
+
+std::unique_ptr<Network> MakeLc0exCudaNetwork(
+    const std::optional<WeightsFile>& weights, const OptionsDict& options) {
+  if (!weights) {
+    throw Exception("The lc0ex-cuda-net backend requires a network file.");
+  }
+  return std::make_unique<Lc0exCudaNetwork>(*weights, options);
+}
+
+REGISTER_NETWORK("lc0ex-cuda-net", MakeLc0exCudaNetwork, -900)
 
 }  // namespace
 }  // namespace lczero
