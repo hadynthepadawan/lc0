@@ -34,12 +34,13 @@ message Target {
   enum Vendor {
     VENDOR_UNKNOWN = 0;
     VENDOR_NVIDIA = 1;
+    VENDOR_AMD = 2;
   }
 
   required Vendor vendor = 1;
 
   // Vendor-specific architecture identifier, e.g. "sm_80" or "sm_90a" for
-  // NVIDIA.
+  // NVIDIA, "gfx1201" for AMD.
   required string architecture = 2;
 }
 
@@ -83,6 +84,7 @@ message Binary {
   enum Format {
     FORMAT_UNKNOWN = 0;
     FORMAT_CUBIN = 1;
+    FORMAT_AMDGPU = 2;
   }
 
   required Format format = 1;
