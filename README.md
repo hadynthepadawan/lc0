@@ -25,8 +25,6 @@ cd release
 
 Set `GPU` to choose another device (default `0`).
 
-Set `GPU` to choose another device (default `0`).
-
 ## Direct launch
 
 ```bash
