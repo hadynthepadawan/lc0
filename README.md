@@ -181,6 +181,38 @@ This will build the package `lczero-bindings` and install it to your Python user
 All the `lc0` functionality related to position evaluation is now available in the module `lczero.backends`.
 An example interactive session can be found [here](https://github.com/LeelaChessZero/lc0/pull/1261#issuecomment-622951248).
 
+## lc0ex-hip: BT6 on AMD gfx_1201 (RDNA4)
+
+This branch adds the `lc0ex-hip` backend for BT6 NNs on AMD gfx_1201 (RDNA4)
+GPUs with ROCm and fp16 weights. It is based on `mooskagh/lc0` `lc0ex-runtime`
+at `803a0517`, with AMD proto enums (`VENDOR_AMD = 2`, `FORMAT_AMDGPU = 2`)
+and a port of the `lc0ex-hip` runtime.
+
+Build the ROCm-only release binary:
+
+```bash
+./build-hip.sh rocm-only release
+```
+
+The carrier and hybrid ladder are pre-release release assets, not in this
+tree — download them from the `gfx1201-pre` release:
+
+- `lc0`: https://github.com/hadynthepadawan/lc0/releases/download/gfx1201-pre/lc0
+- Carrier: https://github.com/hadynthepadawan/lc0/releases/download/gfx1201-pre/bt6_gfx1201_batch64_carrier.pb.gz
+- Hybrid ladder: https://github.com/hadynthepadawan/lc0/releases/download/gfx1201-pre/bt6_gfx1201_ladder_hybrid.lc0ex
+- Checksums: https://github.com/hadynthepadawan/lc0/releases/download/gfx1201-pre/SHA256SUMS
+
+Run (validated: gfx_1201, fp16, `graph=linear`, `concurrency=1`, `gpu=0`):
+
+```bash
+./build/hip-rocm-only-release/lc0 --backend=lc0ex-hip \
+  --weights=artifacts/bt6_gfx1201_batch64_carrier.pb.gz \
+  --backend-opts='lc0ex=artifacts/bt6_gfx1201_ladder_hybrid.lc0ex,graph=linear,gpu=0,concurrency=1'
+```
+
+Carrier and hybrid are pre-release pending BT6 author permission; the
+GPL-3.0 `COPYING` covers the `lc0` source, not the network weights.
+
 ## License
 
 Leela Chess is free software: you can redistribute it and/or modify
