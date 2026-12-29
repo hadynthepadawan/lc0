@@ -1,0 +1,114 @@
+{
+  "binary": "./builds/validate-rocm-20261229-024427/lc0",
+  "batches": 100,
+  "sizes": [
+    1,
+    2,
+    4,
+    8,
+    16,
+    32,
+    64
+  ],
+  "before": {
+    "amd": "\n\n============================ ROCm System Management Interface ============================\n=============================== Current clock frequencies ================================\nGPU[0]\t\t: dcefclk clock level: 1: (219Mhz)\nGPU[0]\t\t: fclk clock level: 1: (2007Mhz)\nGPU[0]\t\t: mclk clock level: 0: (96Mhz)\nGPU[0]\t\t: sclk clock level: 1: (780Mhz)\nGPU[0]\t\t: socclk clock level: 1: (1280Mhz)\nGPU[0]\t\t: pcie clock level: 1 (8.0GT/s x4)\n==========================================================================================\n=================================== % time GPU is busy ===================================\nGPU[0]\t\t: GPU use (%): 3\n==========================================================================================\n=================================== Current Memory Use ===================================\nGPU[0]\t\t: GPU Memory Allocated (VRAM%): 90\nGPU[0]\t\t: GPU Memory Read/Write Activity (%): 0\nGPU[0]\t\t: Memory Activity: N/A\nGPU[0]\t\t: Avg. Memory Bandwidth: 0\n==========================================================================================\n================================== End of ROCm SMI Log ===================================\n",
+    "pids": "\n\n============================ ROCm System Management Interface ============================\n===================================== KFD Processes ======================================\nKFD process information:\nPID   \tPROCESS NAME  \tGPU(s)\tVRAM USED  \tSDMA USED\tCU OCCUPANCY\t\n129424\tmaya-nemochonk\t1     \t30922563584\t0        \t0           \t\n==========================================================================================\n================================== End of ROCm SMI Log ===================================\n"
+  },
+  "after": {
+    "amd": "\n\n============================ ROCm System Management Interface ============================\n=============================== Current clock frequencies ================================\nGPU[0]\t\t: dcefclk clock level: 1: (219Mhz)\nGPU[0]\t\t: fclk clock level: 1: (2007Mhz)\nGPU[0]\t\t: mclk clock level: 0: (96Mhz)\nGPU[0]\t\t: sclk clock level: S: (0Mhz)\nGPU[0]\t\t: socclk clock level: 1: (1280Mhz)\nGPU[0]\t\t: pcie clock level: 1 (8.0GT/s x4)\n==========================================================================================\n=================================== % time GPU is busy ===================================\nGPU[0]\t\t: GPU use (%): 0\n==========================================================================================\n=================================== Current Memory Use ===================================\nGPU[0]\t\t: GPU Memory Allocated (VRAM%): 90\nGPU[0]\t\t: GPU Memory Read/Write Activity (%): 0\nGPU[0]\t\t: Memory Activity: N/A\nGPU[0]\t\t: Avg. Memory Bandwidth: 0\n==========================================================================================\n================================== End of ROCm SMI Log ===================================\n",
+    "pids": "\n\n============================ ROCm System Management Interface ============================\n===================================== KFD Processes ======================================\nKFD process information:\nPID   \tPROCESS NAME  \tGPU(s)\tVRAM USED  \tSDMA USED\tCU OCCUPANCY\t\n129424\tmaya-nemochonk\t1     \t30922563584\t0        \t0           \t\n==========================================================================================\n================================== End of ROCm SMI Log ===================================\n"
+  },
+  "results": [
+    {
+      "backend": "lc0ex-hip",
+      "size": 1,
+      "rc": 0,
+      "seconds": 3.471,
+      "row": {
+        "size": 1,
+        "nps": 316.0,
+        "ms": 3.167
+      },
+      "log": "bench_results/20261229-015123/hip_batch1.log",
+      "oom": false
+    },
+    {
+      "backend": "lc0ex-hip",
+      "size": 2,
+      "rc": 0,
+      "seconds": 3.573,
+      "row": {
+        "size": 2,
+        "nps": 531.0,
+        "ms": 3.77
+      },
+      "log": "bench_results/20261229-015123/hip_batch2.log",
+      "oom": false
+    },
+    {
+      "backend": "lc0ex-hip",
+      "size": 4,
+      "rc": 0,
+      "seconds": 3.672,
+      "row": {
+        "size": 4,
+        "nps": 805.0,
+        "ms": 4.967
+      },
+      "log": "bench_results/20261229-015123/hip_batch4.log",
+      "oom": false
+    },
+    {
+      "backend": "lc0ex-hip",
+      "size": 8,
+      "rc": 0,
+      "seconds": 3.973,
+      "row": {
+        "size": 8,
+        "nps": 1081.0,
+        "ms": 7.4
+      },
+      "log": "bench_results/20261229-015123/hip_batch8.log",
+      "oom": false
+    },
+    {
+      "backend": "lc0ex-hip",
+      "size": 16,
+      "rc": 0,
+      "seconds": 4.378,
+      "row": {
+        "size": 16,
+        "nps": 1381.0,
+        "ms": 11.58
+      },
+      "log": "bench_results/20261229-015123/hip_batch16.log",
+      "oom": false
+    },
+    {
+      "backend": "lc0ex-hip",
+      "size": 32,
+      "rc": 0,
+      "seconds": 5.072,
+      "row": {
+        "size": 32,
+        "nps": 1651.0,
+        "ms": 19.38
+      },
+      "log": "bench_results/20261229-015123/hip_batch32.log",
+      "oom": false
+    },
+    {
+      "backend": "lc0ex-hip",
+      "size": 64,
+      "rc": 0,
+      "seconds": 6.874,
+      "row": {
+        "size": 64,
+        "nps": 1725.0,
+        "ms": 37.1
+      },
+      "log": "bench_results/20261229-015123/hip_batch64.log",
+      "oom": false
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+size, mean nps, mean ms,   sdev,     cv, max nps,  median, min nps, first max, first mean
+   2,      531,    3.77, 0.1196, 0.0317,     541,     533,     407,    3.9804,     3.9804
+[1m[31m       _
+|   _ | |
+|_ |_ |_|[0m v0.33.0-dev+git.unknown built Dec 29 2026
+Detected 16 cores and 32 threads in 1 socket in 1 node. The highest thread id is 31.
+Loading weights file from: release/artifacts/bt6_gfx1201_batch64_carrier.pb.gz
+Uploading ONNX initializers to the lc0ex runtime.
+WARNING: ONNX initializer '/prologue/channel_mix' has no corresponding lc0ex buffer.
+WARNING: ONNX initializer '/prologue/edge_mix' has no corresponding lc0ex buffer.
+WARNING: ONNX initializer '/encoder/qk_scale' has no corresponding lc0ex buffer.
+WARNING: ONNX initializer '/policy/mix/coefficients' has no corresponding lc0ex buffer.
+WARNING: ONNX initializer '/policy/map/w' has no corresponding lc0ex buffer.
