@@ -32,9 +32,9 @@
 namespace lczero {
 namespace lc0ex {
 
-// Builds the sparse architecture fingerprint stored in an lc0ex executable.
-// The input is expected to have undergone LC0's usual network normalization.
+                                                                            
+                                                                             
 pblczero::Net BuildNetworkFingerprint(const pblczero::Net& network);
 
-}  // namespace lc0ex
-}  // namespace lczero
+}                    
+}                     

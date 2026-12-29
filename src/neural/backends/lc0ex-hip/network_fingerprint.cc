@@ -106,9 +106,9 @@ void MarkEncoder(pblczero::Weights::EncoderLayer* encoder) {
   encoder->mutable_ln2_betas();
 }
 
-// BT6 (NETWORK_ATTENTIONBODY_BT6): mark the BT6-specific layers of one encoder
-// block so the fingerprint distinguishes BT6 architectures from structure-7
-// ones. Presence-marking only, consistent with the Mark* helpers above.
+                                                                               
+                                                                            
+                                                                        
 void MarkBt6Encoder(pblczero::Weights::EncoderLayer* encoder) {
   auto* mha = encoder->mutable_mha();
   mha->mutable_output_gate_w();
@@ -157,7 +157,7 @@ void MarkMovesLeftHead(pblczero::Weights* weights) {
   weights->mutable_ip2_mov_b();
 }
 
-}  // namespace
+}              
 
 pblczero::Net BuildNetworkFingerprint(const pblczero::Net& network) {
   pblczero::Net fingerprint;
@@ -189,10 +189,10 @@ pblczero::Net BuildNetworkFingerprint(const pblczero::Net& network) {
   MarkPolicyHead(target_weights);
   MarkValueHead(target_weights);
 
-  // BT6 (NETWORK_ATTENTIONBODY_BT6): additionally capture the architecture
-  // constants (NetworkFormat.bt6) and the top-level pair/edge/int8 streams so
-  // the fingerprint distinguishes BT6 nets. Gated on the structure so other
-  // structures produce exactly the fingerprint they did before.
+                                                                           
+                                                                              
+                                                                            
+                                                                
   const bool is_bt6 =
       source_format.network() == NetworkFormat::NETWORK_ATTENTIONBODY_BT6;
   if (is_bt6) {
@@ -216,5 +216,5 @@ pblczero::Net BuildNetworkFingerprint(const pblczero::Net& network) {
   return fingerprint;
 }
 
-}  // namespace lc0ex
-}  // namespace lczero
+}                    
+}                     

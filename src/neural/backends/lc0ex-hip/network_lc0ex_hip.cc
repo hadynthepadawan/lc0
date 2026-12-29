@@ -31,7 +31,7 @@
 #include <cstdint>
 #include <fstream>
 #include <initializer_list>
-#include <iterator>
+                   
 #include <limits>
 #include <map>
 #include <cstdio>
@@ -48,7 +48,7 @@
 
 #include "absl/algorithm/container.h"
 #include "neural/backend.h"
-#include "neural/encoder.h"
+                           
 #include "neural/factory.h"
 #include "neural/network.h"
 #include "neural/loader.h"
@@ -394,8 +394,8 @@ void UploadWeights(const WeightsFile& weights, lc0ex::Executable& executable,
 
 BackendAttributes MakeBackendAttributes(const WeightsFile& weights) {
   const auto& format = weights.format().network_format();
-  // BackendAttributes has constructors on this branch, so no designated
-  // initializers; `{}` zeroes every field the list below does not name.
+                                                                        
+                                                                        
   BackendAttributes attributes{};
   attributes.has_mlh =
       format.moves_left() != pblczero::NetworkFormat::MOVES_LEFT_NONE;
@@ -405,7 +405,7 @@ BackendAttributes MakeBackendAttributes(const WeightsFile& weights) {
   attributes.suggested_num_search_threads = 2;
   attributes.recommended_batch_size = 0;
   attributes.maximum_batch_size = 0;
-  attributes.preferred_batch_step = 1;  // Network::GetPreferredBatchStep()'s default.
+  attributes.preferred_batch_step = 1;                                                
   return attributes;
 }
 
@@ -420,8 +420,8 @@ void DecodeWdl(std::span<const float> logits, EvalResultPtr result) {
   if (result.d) *result.d = draw * scale;
 }
 
-// The semaphore admits `concurrency` threads; this hands each of them a
-// distinct index so they address disjoint cached executions.
+                                                                        
+                                                             
 struct ExecutionSlotPool {
   std::mutex mutex;
   std::vector<bool> in_use;
@@ -492,14 +492,14 @@ class Lc0exHipBackendComputation final : public BackendComputation {
   AtomicVector<Entry> entries_;
 };
 
-// `auto` is the DAG graph (R34). R22 keyed this on the configured concurrency,
-// because the graph then measured +25 % with one execution slot in flight and
-// -9 % with two. That penalty was the graph serialising against *synchronous*
-// host-to-device copies, not against the second slot: once the copies moved onto
-// the slot's non-blocking stream the sign flipped, and the graph is now +7.2 %
-// at two threads and batch 16 and never negative in a search. `linear` and `off`
-// remain for diagnosis -- `off` in particular, because a graph-launched backend
-// needs a profiler to show its kernels at all.
+                                                                               
+                                                                              
+                                                                              
+                                                                                 
+                                                                               
+                                                                                 
+                                                                                
+                                               
 lc0ex::GraphMode ResolveGraphMode(const std::string& value) {
   if (value == "dag" || value == "on") return lc0ex::GraphMode::kDag;
   if (value == "linear") return lc0ex::GraphMode::kLinear;
@@ -526,8 +526,8 @@ class Lc0exHipBackend final : public Backend {
     Setup(weights, backend_options);
   }
 
-  // The old-interface path (lc0ex-hip-net, for demux). No search options:
-  // demux encodes the inputs and applies the policy softmax itself.
+                                                                          
+                                                                    
   struct NetworkPath {};
   Lc0exHipBackend(const WeightsFile& weights,
                    const OptionsDict& backend_options, NetworkPath)
@@ -552,14 +552,14 @@ class Lc0exHipBackend final : public Backend {
     const auto executable_proto = LoadExecutableFile(lc0ex_path);
     CheckNetworkFingerprint(weights, executable_proto);
 
-    // Off by default: it is a strict win only above the ladder's dense band,
-    // which a search at --minibatch-size equal to the top dense rung never
-    // reaches. Worth turning on for a minibatch-128 configuration.
+                                                                             
+                                                                           
+                                                                   
     split_programs_ = backend_options.GetOrDefault<bool>("split_programs", false);
     const int gpu = backend_options.GetOrDefault<int>("gpu", 0);
-    // Default "off": measured ~18% faster than the dag graph at batch 64 on
-    // RDNA4 (single slot). Explicit graph=auto still honors the backend default
-    // (dag) for searches that benefit from it.
+                                                                            
+                                                                                
+                                               
     runtime_ = lc0ex::CreateLc0exHipRuntime(
         gpu, ResolveGraphMode(
                  backend_options.GetOrDefault<std::string>("graph", "off")));
@@ -569,12 +569,12 @@ class Lc0exHipBackend final : public Backend {
   }
 
   ~Lc0exHipBackend() override {
-    // Members are destroyed in reverse declaration order, which would free the
-    // Executable before the Executions that point into it: ~Lc0exHipExecution
-    // reads executable_->context_retained_, synchronises the slot's stream and
-    // frees pinned staging in that context. Clearing the cache here is what
-    // orders it correctly. Without this every lc0ex process segfaults on exit,
-    // after all of its output, which is why it went unnoticed for three rounds.
+                                                                               
+                                                                              
+                                                                               
+                                                                            
+                                                                               
+                                                                                
     executions_.clear();
   }
 
@@ -582,12 +582,12 @@ class Lc0exHipBackend final : public Backend {
 
   std::size_t MaxBatch() const { return programs_.back().batch_size; }
   bool HasMlhOutput() const { return programs_.front().output_mlh != nullptr; }
-  // 40baf4c5 has no error output (the error-head commit is not in this base; D4 = off).
+                                                                                        
   bool HasErrOutput() const { return false; }
 
-  // One batch of encoded positions (n <= MaxBatch()), outputs raw: policy and
-  // WDL logits, moves left, error. The middle of
-  // Lc0exHipBackendComputation::ComputeBlocking, for the Network path.
+                                                                              
+                                                 
+                                                                       
   void EvaluatePlanes(const std::uint64_t* masks_in, const float* values_in,
                       std::size_t n, float* policy, float* wdl, float* mlh,
                       float* err) {
@@ -597,7 +597,7 @@ class Lc0exHipBackend final : public Backend {
     const std::size_t padded =
         split ? split->first_count + split->second->batch_size
               : program.batch_size;
-    // Padding slots hold copies of the last position (see ComputeBlocking).
+                                                                            
     std::vector<std::uint64_t> masks(padded * kInputPlanes);
     std::vector<float> values(padded * kInputPlanes);
     for (std::size_t sample = 0; sample < padded; ++sample) {
@@ -673,10 +673,10 @@ class Lc0exHipBackend final : public Backend {
     return UPDATE_OK;
   }
 
-  // LC0EX_BATCH_HIST=1 records the batch sizes the search actually asks for.
-  // The ladder rounds each one UP to the next compiled program, so the shape of
-  // this histogram -- not the rung rates -- decides how much of the machine the
-  // deployed artifact really uses. Printed once at exit.
+                                                                             
+                                                                                
+                                                                                
+                                                         
   static void RecordBatch(std::size_t batch_size, std::size_t program_size) {
     static const bool enabled = [] {
       const char* value = std::getenv("LC0EX_BATCH_HIST");
@@ -721,15 +721,15 @@ class Lc0exHipBackend final : public Backend {
     return *iter;
   }
 
-  // Two programs instead of one padded program. For a formed batch `b` with
-  // rungs r1 <= b < round_up, running r1 on the first r1 positions and the
-  // smallest rung >= (b - r1) on the rest computes r1 + r2 padded positions
-  // instead of round_up. Taken only when that is a strict saving by at least
-  // `kSplitMargin`, because the split costs a second launch sequence and a
-  // second output gather.
-  //
-  // Returns nullptr when the batch is on a rung, when no split helps, or when
-  // the option is off.
+                                                                            
+                                                                           
+                                                                            
+                                                                             
+                                                                           
+                          
+    
+                                                                              
+                       
   struct SplitPlan {
     const ProgramSpec* first;
     const ProgramSpec* second;
@@ -744,10 +744,10 @@ class Lc0exHipBackend final : public Backend {
           return program.batch_size < size;
         });
     if (up == programs_.end()) return std::nullopt;
-    if (up->batch_size == batch_size) return std::nullopt;  // already exact
-    if (up == programs_.begin()) return std::nullopt;       // below every rung
+    if (up->batch_size == batch_size) return std::nullopt;                  
+    if (up == programs_.begin()) return std::nullopt;                          
 
-    const ProgramSpec& first = *(up - 1);          // largest rung < batch_size
+    const ProgramSpec& first = *(up - 1);                                      
     const std::size_t rest = batch_size - first.batch_size;
     const auto second = std::lower_bound(
         programs_.begin(), programs_.end(), rest,
@@ -761,17 +761,17 @@ class Lc0exHipBackend final : public Backend {
     return SplitPlan{&first, &(*second), first.batch_size};
   }
 
-  // One Execution per (concurrency slot, program), created on first use and
-  // kept for the backend's lifetime. Rebuilding it per inference cost a slot
-  // acquisition plus two heap vectors for each of the ~232 nodes, and with a
-  // graph mode it would also rebuild the graph every time.
+                                                                            
+                                                                             
+                                                                             
+                                                           
   lc0ex::Execution& GetExecution(std::size_t slot, const ProgramSpec& program) {
     auto& by_program = executions_[slot];
     const auto* key = program.program;
     const auto iter = by_program.find(key);
     if (iter != by_program.end()) return *iter->second;
-    // Every program on this concurrency slot shares one device execution
-    // slot: only one of them is ever in flight here.
+                                                                         
+                                                     
     lc0ex::Execution* sibling =
         by_program.empty() ? nullptr : by_program.begin()->second.get();
     auto execution = executable_->CreateExecution(*program.program, sibling);
@@ -903,8 +903,8 @@ void Lc0exHipBackendComputation::DecodePolicy(
 void Lc0exHipBackendComputation::ComputeBlocking(
     ComputationCallback callback) {
   const std::size_t actual_batch = entries_.size();
-  // The search counts waiting workers down in the callback, so it fires exactly
-  // once per call, empty batch included.
+                                                                                
+                                         
   if (actual_batch == 0) {
     callback(ComputationEvent::FIRST_BACKEND_IDLE);
     return;
@@ -914,12 +914,12 @@ void Lc0exHipBackendComputation::ComputeBlocking(
   const ProgramSpec& program =
       split ? *split->first : backend_->FindProgram(actual_batch);
 
-  // A batch between rungs runs the next rung's program. Its padding slots must
-  // hold real positions: left unset they keep whatever the planner last put in
-  // that memory, which decodes as boards full of pieces -- their edge lists
-  // overflow and every block takes the exact dense fallback for them (b65 on a
-  // 128 rung: 15.0 ms instead of 11.6). Copies of the last position cost what a
-  // real position costs.
+                                                                               
+                                                                               
+                                                                            
+                                                                               
+                                                                                
+                         
   const std::size_t padded_batch =
       split ? split->first_count + split->second->batch_size
             : program.batch_size;
@@ -944,12 +944,12 @@ void Lc0exHipBackendComputation::ComputeBlocking(
   const auto policy_bytes = std::as_writable_bytes(std::span<float>(policy));
   const auto wdl_bytes = std::as_writable_bytes(std::span<float>(wdl));
 
-  // Everything is issued on this slot's stream, so the copies overlap another
-  // slot's kernels. All of it, including the reads, completes at Synchronize().
-  //
-  // `part` runs `count` positions starting at `offset` on one program. The two
-  // halves of a split share one device slot, so the first is fully synchronised
-  // -- outputs already copied out -- before the second touches the allocation.
+                                                                              
+                                                                                
+    
+                                                                               
+                                                                                
+                                                                               
   {
     ExecutionPermit permit(backend_->execution_semaphore_,
                            &backend_->execution_slot_pool_);
@@ -991,7 +991,7 @@ void Lc0exHipBackendComputation::ComputeBlocking(
       part(program, 0, actual_batch);
     }
   }
-  // The device is idle from here on; decoding is host work (as wrapper.cc).
+                                                                            
   callback(ComputationEvent::FIRST_BACKEND_IDLE);
 
   for (std::size_t sample = 0; sample < actual_batch; ++sample) {
@@ -1008,9 +1008,9 @@ void Lc0exHipBackendComputation::ComputeBlocking(
     if (entry.result.m) {
       *entry.result.m = mlh.empty() ? 0.0f : mlh[sample];
     }
-    // No error output in the artifact: report zero uncertainty, as every other
-    // backend does for a net without an error head (GetEVal()'s default).
-    // Unwritten, the memcache hands the search an uninitialised value.
+                                                                               
+                                                                          
+                                                                       
     if (entry.result.e) *entry.result.e = 0.0f;
   }
 }
@@ -1041,7 +1041,7 @@ class Lc0exHipBackendFactory final : public BackendFactory {
 
 REGISTER_BACKEND(Lc0exHipBackendFactory)
 
-// lc0ex under the old Network interface, so Menkib's demux can carry it.
+                                                                         
 class Lc0exHipNetwork;
 
 class Lc0exHipNetworkComputation final : public NetworkComputation {
@@ -1133,7 +1133,7 @@ class Lc0exHipNetwork final : public Network {
   std::unique_ptr<NetworkComputation> NewComputation() override {
     return std::make_unique<Lc0exHipNetworkComputation>(&backend_);
   }
-  // One per execution slot; demux adds one more worker for a GPU child.
+                                                                        
   int GetThreads() const override { return threads_; }
   int GetMiniBatchSize() const override {
     return static_cast<int>(backend_.MaxBatch());
@@ -1157,5 +1157,5 @@ std::unique_ptr<Network> MakeLc0exHipNetwork(
 
 REGISTER_NETWORK("lc0ex-hip-net", MakeLc0exHipNetwork, -900)
 
-}  // namespace
-}  // namespace lczero
+}              
+}                     

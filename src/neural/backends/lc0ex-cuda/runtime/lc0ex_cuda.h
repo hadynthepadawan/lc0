@@ -35,5 +35,5 @@ namespace lc0ex {
 std::unique_ptr<Runtime> CreateLc0exCudaRuntime(
     int device_ordinal = 0, GraphMode graph_mode = GraphMode::kDag);
 
-}  // namespace lc0ex
-}  // namespace lczero
+}                    
+}                     

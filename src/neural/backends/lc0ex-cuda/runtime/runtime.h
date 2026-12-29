@@ -41,20 +41,20 @@
 namespace lczero {
 namespace lc0ex {
 
-// How an Execution issues its kernel launch loop.
-//   kOff    - a plain launch loop, one launch per node.
-//   kDag    - upstream's behaviour: a graph whose edges are the node
-//             dependencies, so independent kernels may run concurrently.
-//   kLinear - stream capture of the plain launch loop into a linear graph:
-//             the launch-overhead saving without the cross-kernel concurrency.
-// R22 measured kDag at +25 % with one execution slot in flight and -9 % with
-// two, so the choice has to be made by the caller, not baked in.
+                                                  
+                                                        
+                                                                     
+                                                                         
+                                                                           
+                                                                               
+                                                                             
+                                                                 
 enum class GraphMode { kOff, kDag, kLinear };
 
-// Handles and descriptor references returned by an Executable remain valid
-// until that Executable is destroyed. An Execution and its buffers must not
-// outlive their Executable. Distinct Executions may be used concurrently; an
-// individual Execution must only be accessed by one host thread at a time.
+                                                                           
+                                                                            
+                                                                             
+                                                                           
 struct TargetInfo {
   pblczero::Target::Vendor vendor = pblczero::Target::VENDOR_UNKNOWN;
   std::string architecture;
@@ -84,9 +84,9 @@ class Buffer {
   virtual ~Buffer() = default;
 
   virtual const BufferInfo& GetInfo() const = 0;
-  // Host copies complete before returning, and therefore accept ordinary
-  // pageable host memory. If size_bytes is specified, only that prefix is
-  // copied.
+                                                                         
+                                                                          
+            
   virtual void CopyFromHost(
       std::span<const std::byte> source,
       std::optional<std::size_t> size_bytes = std::nullopt) = 0;
@@ -94,11 +94,11 @@ class Buffer {
       std::span<std::byte> destination,
       std::optional<std::size_t> size_bytes = std::nullopt) const = 0;
 
-  // Asynchronous variants. The copy is issued on the execution's stream and is
-  // only complete once Execution::Synchronize() returns; until then the caller
-  // must not touch `source`, and `destination` holds no valid data. Pageable
-  // host memory is accepted: the implementation stages through pinned memory it
-  // owns, which is what allows the copy to overlap another slot's kernels.
+                                                                               
+                                                                               
+                                                                             
+                                                                                
+                                                                           
   virtual void CopyFromHostAsync(
       std::span<const std::byte> source,
       std::optional<std::size_t> size_bytes = std::nullopt) = 0;
@@ -128,16 +128,16 @@ class Program {
   virtual std::span<const ParameterInfo> GetParameters() const = 0;
 };
 
-// A reusable instance of one Program. It exclusively leases a stream and an
-// execution allocation until it is destroyed. The allocation may be larger
-// than this Program's requirements and may be reused by another Execution.
-// Run() submits asynchronously; the Execution may be modified or run again
-// only after Synchronize().
+                                                                            
+                                                                           
+                                                                           
+                                                                           
+                            
 class Execution {
  public:
   virtual ~Execution() = default;
 
-  // Only buffers belonging to this Execution's Program are available.
+                                                                      
   virtual Buffer& GetBuffer(const BufferInfo& info) = 0;
   virtual Parameter& GetParameter(std::string_view name) = 0;
   virtual void ResetParameters() = 0;
@@ -151,7 +151,7 @@ class Executable {
 
   virtual const TargetInfo& GetTarget() const = 0;
   virtual std::string_view GetMetadata() const = 0;
-  // Only persistent buffers are available through an Executable.
+                                                                 
   virtual std::span<const BufferInfo> GetBuffers() const = 0;
   virtual std::span<const ParameterInfo> GetParameters() const = 0;
   virtual std::span<const ProgramInfo> GetPrograms() const = 0;
@@ -165,13 +165,13 @@ class Executable {
       std::span<const std::byte> source,
       std::optional<std::size_t> size_bytes = std::nullopt) = 0;
 
-  // Persistent storage is shared by all Executions; callers must not modify it
-  // while an Execution that may access it is in flight.
+                                                                               
+                                                        
   virtual Buffer& GetBuffer(const BufferInfo& info) = 0;
 
-  // Creates an execution that reuses `sibling`'s device execution slot and
-  // stream. Only one of the executions sharing a slot may be in flight at a
-  // time; the caller guarantees that. Passing nullptr allocates a fresh slot.
+                                                                           
+                                                                            
+                                                                              
   virtual std::unique_ptr<Execution> CreateExecution(const Program& program,
                                                      Execution* sibling) = 0;
 
@@ -187,5 +187,5 @@ class Runtime {
       const pblczero::NeuralExecutable& executable) = 0;
 };
 
-}  // namespace lc0ex
-}  // namespace lczero
+}                    
+}                     

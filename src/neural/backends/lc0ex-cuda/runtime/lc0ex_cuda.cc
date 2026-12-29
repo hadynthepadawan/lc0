@@ -308,10 +308,10 @@ struct Lc0exCudaExecutionSlot {
   bool in_use_ = false;
 };
 
-// The instantiated graph belongs to the Execution, not the slot. Upstream keyed
-// it on the slot and rebuilt it whenever the slot's program changed; with
-// sibling executions sharing one slot, every batch-size change would rebuild it.
-// One graph per (slot, program) Execution is built once and kept.
+                                                                                
+                                                                          
+                                                                                 
+                                                                  
 void DestroyExecutionSlot(Lc0exCudaExecutionSlot& slot) {
   if (slot.stream_) IgnoreCuda(cuStreamSynchronize(slot.stream_));
   if (slot.allocation_.base_) IgnoreCuda(cuMemFree(slot.allocation_.base_));
@@ -366,19 +366,19 @@ class Lc0exCudaBuffer final : public Buffer {
   void CopyToHostAsync(std::span<std::byte> destination,
                        std::optional<std::size_t> size_bytes) override;
 
-  // Copies the staged bytes of a completed CopyToHostAsync into the caller's
-  // destination. Called by Lc0exCudaExecution::Synchronize().
+                                                                             
+                                                              
   void CompletePendingRead();
 
   Lc0exCudaExecutable* executable_;
   const BufferInfo* info_;
   CUdeviceptr address_;
-  // Null for persistent buffers, which have no execution stream and therefore
-  // fall back to the synchronous path.
+                                                                              
+                                       
   CUstream stream_ = nullptr;
 
  private:
-  // Grows the pinned staging area to at least `size_bytes` and returns it.
+                                                                           
   std::byte* Staging(std::size_t size_bytes);
 
   std::byte* staging_ = nullptr;
@@ -515,8 +515,8 @@ class Lc0exCudaExecutable final : public Executable {
   std::vector<ProgramInfo> program_infos_;
   std::unordered_map<std::string, std::size_t> program_indices_;
 
-  // This is the maximum execution allocation required by any program. Slots
-  // use it so that sequential executions can reuse device memory.
+                                                                            
+                                                                  
   Lc0exCudaAllocation execution_pool_allocation_{0, 1, 0, 0};
   std::mutex execution_slots_mutex_;
   std::vector<std::unique_ptr<Lc0exCudaExecutionSlot>> execution_slots_;
@@ -616,9 +616,9 @@ class Lc0exCudaExecution final : public Execution {
     }
   }
 
-  // Upstream's graph: edges are the node dependencies, so independent kernels
-  // may be co-scheduled. R22 priced this at +25 % with one execution slot in
-  // flight and -9 % with two, hence GraphMode.
+                                                                              
+                                                                             
+                                               
   bool BuildDagGraph() {
     CUgraph graph = nullptr;
     LC0EX_CUDA_CHECK(cuGraphCreate(&graph, 0));
@@ -660,9 +660,9 @@ class Lc0exCudaExecution final : public Execution {
     return true;
   }
 
-  // Stream capture of the plain launch loop: a linear graph, so no cross-kernel
-  // concurrency, only the per-launch host cost removed. Note that capture
-  // *records* rather than runs, so a failed instantiate still owes the work.
+                                                                                
+                                                                          
+                                                                             
   bool CaptureLinearGraph() {
     CUgraph graph = nullptr;
     LC0EX_CUDA_CHECK(cuStreamBeginCapture_v2(
@@ -688,8 +688,8 @@ class Lc0exCudaExecution final : public Execution {
       LC0EX_CUDA_CHECK(cuGraphLaunch(graph_exec_, slot_->stream_));
       return;
     }
-    // A graph freezes kernel argument values at instantiate time, so a program
-    // that declares parameters is never captured.
+                                                                               
+                                                  
     if (!graph_failed_ && parameters_.empty()) {
       switch (executable_->GetGraphMode()) {
         case GraphMode::kDag:
@@ -699,8 +699,8 @@ class Lc0exCudaExecution final : public Execution {
           }
           break;
         case GraphMode::kLinear:
-          // Capture recorded the work rather than running it; on success the
-          // graph still has to be launched, on failure LaunchNodes already ran.
+                                                                             
+                                                                                
           if (CaptureLinearGraph()) {
             LC0EX_CUDA_CHECK(cuGraphLaunch(graph_exec_, slot_->stream_));
           }
@@ -871,8 +871,8 @@ Lc0exCudaExecution::~Lc0exCudaExecution() {
       IgnoreCuda(cuGraphExecDestroy(graph_exec_));
       graph_exec_ = nullptr;
     }
-    // Buffers hold pinned staging tied to this context; free them while it is
-    // still current, and before a shared slot can be handed to anyone else.
+                                                                              
+                                                                            
     buffers_.clear();
     if (owns_slot_) executable_->ReleaseExecutionSlot(slot_);
     slot_ = nullptr;
@@ -898,8 +898,8 @@ Lc0exCudaExecutionSlot* Lc0exCudaExecutable::AcquireExecutionSlot() {
       execution_pool_allocation_.alignment_bytes_;
 
   SetCurrent();
-  // Non-blocking: a default-flag stream serialises against the legacy default
-  // stream, which defeats the overlap the async copy path exists for.
+                                                                              
+                                                                      
   LC0EX_CUDA_CHECK(cuStreamCreate(&slot->stream_, CU_STREAM_NON_BLOCKING));
   if (slot->allocation_.size_bytes_ != 0) {
     const auto memory = AllocateDeviceMemory(
@@ -1207,12 +1207,12 @@ class Lc0exCudaRuntime final : public Runtime {
   GraphMode graph_mode_ = GraphMode::kDag;
 };
 
-}  // namespace
+}              
 
 std::unique_ptr<Runtime> CreateLc0exCudaRuntime(int device_ordinal,
                                                 GraphMode graph_mode) {
   return std::make_unique<Lc0exCudaRuntime>(device_ordinal, graph_mode);
 }
 
-}  // namespace lc0ex
-}  // namespace lczero
+}                    
+}                     
